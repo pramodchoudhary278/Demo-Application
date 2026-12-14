@@ -1,0 +1,22 @@
+# Local credentials and keys
+.env
+.env.local
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+
+# Build output
+target/
+
+# Claude Code local settings
+.claude/settings.local.json
+
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# Office lock files
+~$*
