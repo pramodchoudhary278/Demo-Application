@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <include file="changes/0001-create-schemas-and-types.xml" relativeToChangelogFile="true"/>
+    <include file="changes/0002-create-tenant-server-collector.xml" relativeToChangelogFile="true"/>
+    <include file="changes/0003-create-hub-user.xml" relativeToChangelogFile="true"/>
+    <include file="changes/0004-create-invite-otp-refresh-token.xml" relativeToChangelogFile="true"/>
+    <include file="changes/0005-auth-functions.xml" relativeToChangelogFile="true"/>
+    <include file="changes/0006-hub-user-guard-trigger.xml" relativeToChangelogFile="true"/>
+    <include file="changes/0007-touch-collector-function.xml" relativeToChangelogFile="true"/>
+</databaseChangeLog>

@@ -1,0 +1,141 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="0004-1" author="pramodchoudhary278">
+        <comment>access.invite: one row per invite. Platform Admins invite Programmers.io users and client admins; a client admin invites client users into their own client only. ia_api never reads token_hash. RLS forced; ia_auth sees all rows, ia_api policies come with the access-check functions ticket</comment>
+        <sql>
+            CREATE TABLE access.invite (
+              invite_id             uuid           NOT NULL DEFAULT uuidv7(),
+              user_id               uuid           NOT NULL,
+              user_type             core.user_type NOT NULL,
+              tenant_id             uuid,
+              email                 varchar(320)   NOT NULL,
+              invited_by            uuid           NOT NULL,
+              inviter_user_type     core.user_type NOT NULL,
+              inviter_tenant_id     uuid,
+              invited_at            timestamptz    NOT NULL DEFAULT now(),
+              token_hash            bytea          NOT NULL,
+              expires_at            timestamptz    NOT NULL,
+              status                varchar(10)    NOT NULL DEFAULT 'pending',
+              resend_count          smallint       NOT NULL DEFAULT 0,
+              last_sent_at          timestamptz    NOT NULL DEFAULT now(),
+              accepted_at           timestamptz,
+              revoked_by            uuid,
+              revoked_at            timestamptz,
+              outside_client_domain boolean        NOT NULL DEFAULT false,
+              CONSTRAINT pk_invite PRIMARY KEY (invite_id),
+              CONSTRAINT fk_invite_user FOREIGN KEY (user_id, user_type) REFERENCES access.hub_user (user_id, user_type),
+              CONSTRAINT fk_invite_tenant FOREIGN KEY (tenant_id) REFERENCES core.tenant (tenant_id),
+              CONSTRAINT fk_invite_inviter FOREIGN KEY (invited_by, inviter_user_type) REFERENCES access.hub_user (user_id, user_type),
+              CONSTRAINT fk_invite_revoked_by FOREIGN KEY (revoked_by) REFERENCES access.hub_user (user_id),
+              CONSTRAINT uk_invite_token_hash UNIQUE (token_hash),
+              CONSTRAINT ck_invite_status CHECK (status IN ('pending', 'accepted', 'expired', 'revoked')),
+              CONSTRAINT ck_invite_expires CHECK (expires_at &gt; invited_at),
+              CONSTRAINT ck_invite_tenant CHECK ((user_type IN ('client_admin', 'client_user')) = (tenant_id IS NOT NULL)),
+              CONSTRAINT ck_invite_inviter CHECK (
+                   (inviter_user_type = 'platform_admin' AND user_type IN ('platform_admin', 'pio_engineer', 'client_admin')
+                    AND inviter_tenant_id IS NULL)
+                OR (inviter_user_type = 'client_admin' AND user_type = 'client_user' AND inviter_tenant_id = tenant_id)),
+              CONSTRAINT ck_invite_accepted CHECK ((status = 'accepted') = (accepted_at IS NOT NULL)),
+              CONSTRAINT ck_invite_revoked CHECK ((status = 'revoked') = (revoked_at IS NOT NULL)),
+              CONSTRAINT ck_invite_resend_count CHECK (resend_count &gt;= 0)
+            );
+            -- One pending invite per user
+            CREATE UNIQUE INDEX uk_invite_pending_user ON access.invite (user_id) WHERE status = 'pending';
+            CREATE INDEX idx_invite_tenant_id ON access.invite (tenant_id);
+
+            GRANT SELECT, UPDATE ON access.invite TO ia_auth;
+            GRANT SELECT (invite_id, user_id, user_type, tenant_id, email, invited_by, inviter_user_type,
+                          inviter_tenant_id, invited_at, expires_at, status, resend_count, last_sent_at,
+                          accepted_at, revoked_by, revoked_at, outside_client_domain)
+              ON access.invite TO ia_api;
+            GRANT INSERT, UPDATE ON access.invite TO ia_api;
+
+            ALTER TABLE access.invite ENABLE ROW LEVEL SECURITY;
+            ALTER TABLE access.invite FORCE ROW LEVEL SECURITY;
+            CREATE POLICY rls_invite_auth_all ON access.invite FOR ALL TO ia_auth USING (true) WITH CHECK (true);
+        </sql>
+        <rollback>
+            <sql>DROP TABLE access.invite;</sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="0004-2" author="pramodchoudhary278">
+        <comment>access.email_otp: emailed one-time codes for sign-in step 2 and password reset. Only ia_auth reaches it. RLS forced</comment>
+        <sql>
+            CREATE TABLE access.email_otp (
+              otp_id     uuid         NOT NULL DEFAULT uuidv7(),
+              user_id    uuid         NOT NULL,
+              purpose    varchar(20)  NOT NULL,
+              code_hash  bytea        NOT NULL,
+              sent_to    varchar(320) NOT NULL,
+              created_at timestamptz  NOT NULL DEFAULT now(),
+              expires_at timestamptz  NOT NULL,
+              attempts   smallint     NOT NULL DEFAULT 0,
+              used_at    timestamptz,
+              CONSTRAINT pk_email_otp PRIMARY KEY (otp_id),
+              CONSTRAINT fk_email_otp_user FOREIGN KEY (user_id) REFERENCES access.hub_user (user_id),
+              CONSTRAINT ck_email_otp_purpose CHECK (purpose IN ('login', 'password_reset')),
+              CONSTRAINT ck_email_otp_expires CHECK (expires_at &gt; created_at),
+              CONSTRAINT ck_email_otp_attempts CHECK (attempts &gt;= 0)
+            );
+            -- One unused code per user and purpose: issuing a new code deletes the old unused one in the same transaction
+            CREATE UNIQUE INDEX uk_email_otp_unused ON access.email_otp (user_id, purpose) WHERE used_at IS NULL;
+
+            GRANT SELECT, INSERT, UPDATE, DELETE ON access.email_otp TO ia_auth;
+
+            ALTER TABLE access.email_otp ENABLE ROW LEVEL SECURITY;
+            ALTER TABLE access.email_otp FORCE ROW LEVEL SECURITY;
+            CREATE POLICY rls_email_otp_auth_all ON access.email_otp FOR ALL TO ia_auth USING (true) WITH CHECK (true);
+        </sql>
+        <rollback>
+            <sql>DROP TABLE access.email_otp;</sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="0004-3" author="pramodchoudhary278">
+        <comment>access.refresh_token: refresh tokens chained through replaced_by. ia_auth issues and rotates them; ia_security ends them from the hub_user guard trigger. RLS forced</comment>
+        <sql>
+            CREATE TABLE access.refresh_token (
+              token_id     uuid         NOT NULL DEFAULT uuidv7(),
+              user_id      uuid         NOT NULL,
+              token_hash   bytea        NOT NULL,
+              created_at   timestamptz  NOT NULL DEFAULT now(),
+              expires_at   timestamptz  NOT NULL,
+              last_used_at timestamptz,
+              replaced_by  uuid,
+              ended_at     timestamptz,
+              end_reason   varchar(20),
+              client_ip    inet,
+              user_agent   varchar(500),
+              CONSTRAINT pk_refresh_token PRIMARY KEY (token_id),
+              CONSTRAINT fk_refresh_token_user FOREIGN KEY (user_id) REFERENCES access.hub_user (user_id),
+              CONSTRAINT fk_refresh_token_replaced_by FOREIGN KEY (replaced_by) REFERENCES access.refresh_token (token_id),
+              CONSTRAINT uk_refresh_token_token_hash UNIQUE (token_hash),
+              CONSTRAINT ck_refresh_token_end_reason CHECK (end_reason IN
+                ('signed_out', 'expired', 'replaced', 'password_changed', 'user_disabled', 'revoked')),
+              CONSTRAINT ck_refresh_token_ended CHECK ((ended_at IS NULL) = (end_reason IS NULL)),
+              CONSTRAINT ck_refresh_token_replaced CHECK (replaced_by IS NULL OR end_reason = 'replaced'),
+              CONSTRAINT ck_refresh_token_expires CHECK (expires_at &gt; created_at)
+            );
+            CREATE INDEX idx_refresh_token_user_active ON access.refresh_token (user_id) WHERE ended_at IS NULL;
+
+            GRANT SELECT, INSERT, UPDATE ON access.refresh_token TO ia_auth;
+            GRANT SELECT, UPDATE ON access.refresh_token TO ia_security;
+
+            ALTER TABLE access.refresh_token ENABLE ROW LEVEL SECURITY;
+            ALTER TABLE access.refresh_token FORCE ROW LEVEL SECURITY;
+            CREATE POLICY rls_refresh_token_auth_all ON access.refresh_token FOR ALL TO ia_auth USING (true) WITH CHECK (true);
+            CREATE POLICY rls_refresh_token_security_select ON access.refresh_token FOR SELECT TO ia_security USING (true);
+            CREATE POLICY rls_refresh_token_security_update ON access.refresh_token FOR UPDATE TO ia_security
+              USING (true) WITH CHECK (true);
+        </sql>
+        <rollback>
+            <sql>DROP TABLE access.refresh_token;</sql>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

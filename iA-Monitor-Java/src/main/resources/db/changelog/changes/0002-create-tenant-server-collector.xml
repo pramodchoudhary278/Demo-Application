@@ -1,0 +1,117 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="0002-1" author="pramodchoudhary278">
+        <comment>core.tenant: a client company. RLS forced; read by ia_auth and ia_security only (ia_api policies come with the access-check functions ticket)</comment>
+        <sql>
+            CREATE TABLE core.tenant (
+              tenant_id                              uuid               NOT NULL DEFAULT uuidv7(),
+              tenant_code                            varchar(32)        NOT NULL,
+              tenant_name                            varchar(200)       NOT NULL,
+              status                                 core.tenant_status NOT NULL DEFAULT 'active',
+              client_admin_settings_right            boolean            NOT NULL DEFAULT false,
+              client_admin_settings_right_changed_by uuid,
+              client_admin_settings_right_changed_at timestamptz,
+              created_at                             timestamptz        NOT NULL DEFAULT now(),
+              updated_at                             timestamptz        NOT NULL DEFAULT now(),
+              CONSTRAINT pk_tenant PRIMARY KEY (tenant_id),
+              CONSTRAINT uk_tenant_tenant_code UNIQUE (tenant_code)
+            );
+
+            GRANT SELECT ON core.tenant TO ia_auth, ia_security;
+
+            ALTER TABLE core.tenant ENABLE ROW LEVEL SECURITY;
+            ALTER TABLE core.tenant FORCE ROW LEVEL SECURITY;
+            CREATE POLICY rls_tenant_auth_select ON core.tenant FOR SELECT TO ia_auth USING (true);
+            CREATE POLICY rls_tenant_security_select ON core.tenant FOR SELECT TO ia_security USING (true);
+        </sql>
+        <rollback>
+            <sql>DROP TABLE core.tenant;</sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="0002-2" author="pramodchoudhary278">
+        <comment>core.server: a monitored server or partition. (tenant_id, server_id) is the target of every composite FK. RLS forced; read by ia_security only for now</comment>
+        <sql>
+            CREATE TABLE core.server (
+              server_id     uuid               NOT NULL DEFAULT uuidv7(),
+              tenant_id     uuid               NOT NULL,
+              display_name  varchar(100)       NOT NULL,
+              os_family     core.os_family     NOT NULL,
+              os_version    varchar(20),
+              host_name     varchar(255),
+              system_name   varchar(64),
+              time_zone     varchar(64)        NOT NULL DEFAULT 'UTC',
+              status        core.tenant_status NOT NULL DEFAULT 'active',
+              registered_by uuid,
+              registered_at timestamptz,
+              created_at    timestamptz        NOT NULL DEFAULT now(),
+              updated_at    timestamptz        NOT NULL DEFAULT now(),
+              CONSTRAINT pk_server PRIMARY KEY (server_id),
+              CONSTRAINT uk_server_tenant_server UNIQUE (tenant_id, server_id),
+              CONSTRAINT uk_server_tenant_display_name UNIQUE (tenant_id, display_name),
+              CONSTRAINT fk_server_tenant FOREIGN KEY (tenant_id) REFERENCES core.tenant (tenant_id)
+            );
+
+            GRANT SELECT ON core.server TO ia_security;
+
+            ALTER TABLE core.server ENABLE ROW LEVEL SECURITY;
+            ALTER TABLE core.server FORCE ROW LEVEL SECURITY;
+            CREATE POLICY rls_server_security_select ON core.server FOR SELECT TO ia_security USING (true);
+        </sql>
+        <rollback>
+            <sql>DROP TABLE core.server;</sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="0002-3" author="pramodchoudhary278">
+        <comment>core.collector: the collector on a server and its token hashes. One active collector per server. RLS forced; ia_ingest reaches only the server of its token</comment>
+        <sql>
+            CREATE TABLE core.collector (
+              collector_id               uuid                  NOT NULL DEFAULT uuidv7(),
+              tenant_id                  uuid                  NOT NULL,
+              server_id                  uuid                  NOT NULL,
+              collector_version          varchar(30),
+              registration_code_hash     bytea,
+              registration_expires_at    timestamptz,
+              token_hash                 bytea,
+              previous_token_hash        bytea,
+              previous_token_valid_until timestamptz,
+              token_issued_at            timestamptz,
+              last_seen_at               timestamptz,
+              status                     core.collector_status NOT NULL DEFAULT 'pending',
+              applied_config_version     integer,
+              created_at                 timestamptz           NOT NULL DEFAULT now(),
+              CONSTRAINT pk_collector PRIMARY KEY (collector_id),
+              CONSTRAINT fk_collector_server FOREIGN KEY (tenant_id, server_id) REFERENCES core.server (tenant_id, server_id),
+              CONSTRAINT uk_collector_token_hash UNIQUE (token_hash),
+              CONSTRAINT ck_collector_registration CHECK (registration_code_hash IS NULL OR registration_expires_at IS NOT NULL),
+              CONSTRAINT ck_collector_previous_token CHECK ((previous_token_hash IS NULL) = (previous_token_valid_until IS NULL))
+            );
+            CREATE UNIQUE INDEX uk_collector_active_server ON core.collector (server_id) WHERE status = 'active';
+            CREATE UNIQUE INDEX uk_collector_registration_code_hash ON core.collector (registration_code_hash)
+              WHERE registration_code_hash IS NOT NULL;
+            CREATE INDEX idx_collector_previous_token_hash ON core.collector (previous_token_hash)
+              WHERE previous_token_hash IS NOT NULL;
+
+            GRANT SELECT ON core.collector TO ia_security;
+            GRANT UPDATE (last_seen_at, collector_version) ON core.collector TO ia_ingest;
+
+            ALTER TABLE core.collector ENABLE ROW LEVEL SECURITY;
+            ALTER TABLE core.collector FORCE ROW LEVEL SECURITY;
+            CREATE POLICY rls_collector_security_select ON core.collector FOR SELECT TO ia_security USING (true);
+            CREATE POLICY rls_collector_ingest_scope ON core.collector FOR ALL TO ia_ingest
+              USING (server_id = nullif(current_setting('app.ingest_server_id', true), '')::uuid
+                     AND tenant_id = nullif(current_setting('app.ingest_tenant_id', true), '')::uuid)
+              WITH CHECK (server_id = nullif(current_setting('app.ingest_server_id', true), '')::uuid
+                          AND tenant_id = nullif(current_setting('app.ingest_tenant_id', true), '')::uuid);
+        </sql>
+        <rollback>
+            <sql>DROP TABLE core.collector;</sql>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

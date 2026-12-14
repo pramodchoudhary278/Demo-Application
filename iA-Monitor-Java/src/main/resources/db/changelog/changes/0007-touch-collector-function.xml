@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="0007-1" author="pramodchoudhary278">
+        <comment>ia_ingest loses every direct privilege on core.collector; it records last_seen_at and collector_version only through core.touch_collector. ia_security gets the column update the function needs, limited by RLS to the collector scope the data receiver set</comment>
+        <sql>
+            DROP POLICY rls_collector_ingest_scope ON core.collector;
+            REVOKE ALL ON core.collector FROM ia_ingest;
+
+            GRANT UPDATE (last_seen_at, collector_version) ON core.collector TO ia_security;
+            CREATE POLICY rls_collector_security_touch ON core.collector FOR UPDATE TO ia_security
+              USING (server_id = nullif(current_setting('app.ingest_server_id', true), '')::uuid
+                     AND tenant_id = nullif(current_setting('app.ingest_tenant_id', true), '')::uuid)
+              WITH CHECK (server_id = nullif(current_setting('app.ingest_server_id', true), '')::uuid
+                          AND tenant_id = nullif(current_setting('app.ingest_tenant_id', true), '')::uuid);
+        </sql>
+        <rollback>
+            <sql>
+                DROP POLICY rls_collector_security_touch ON core.collector;
+                REVOKE UPDATE (last_seen_at, collector_version) ON core.collector FROM ia_security;
+
+                GRANT UPDATE (last_seen_at, collector_version) ON core.collector TO ia_ingest;
+                CREATE POLICY rls_collector_ingest_scope ON core.collector FOR ALL TO ia_ingest
+                  USING (server_id = nullif(current_setting('app.ingest_server_id', true), '')::uuid
+                         AND tenant_id = nullif(current_setting('app.ingest_tenant_id', true), '')::uuid)
+                  WITH CHECK (server_id = nullif(current_setting('app.ingest_server_id', true), '')::uuid
+                              AND tenant_id = nullif(current_setting('app.ingest_tenant_id', true), '')::uuid);
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="0007-2" author="pramodchoudhary278" runOnChange="true">
+        <comment>core.touch_collector(uuid, varchar): records that the active collector of the data receiver's current server was seen, with its version. Returns the number of rows updated (0 or 1). SECURITY DEFINER as ia_security; only ia_ingest may execute it</comment>
+        <sql splitStatements="false">
+            CREATE OR REPLACE FUNCTION core.touch_collector(p_collector_id uuid, p_collector_version varchar(30))
+              RETURNS integer
+              LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+              AS $$
+            DECLARE
+              v_updated integer;
+            BEGIN
+              UPDATE core.collector
+                 SET last_seen_at = now(), collector_version = p_collector_version
+               WHERE collector_id = p_collector_id
+                 AND server_id = nullif(current_setting('app.ingest_server_id', true), '')::uuid
+                 AND tenant_id = nullif(current_setting('app.ingest_tenant_id', true), '')::uuid
+                 AND status = 'active';
+              GET DIAGNOSTICS v_updated = ROW_COUNT;
+              RETURN v_updated;
+            END
+            $$
+        </sql>
+        <sql>
+            GRANT CREATE ON SCHEMA core TO ia_security;
+            ALTER FUNCTION core.touch_collector(uuid, varchar) OWNER TO ia_security;
+            REVOKE CREATE ON SCHEMA core FROM ia_security;
+            REVOKE ALL ON FUNCTION core.touch_collector(uuid, varchar) FROM PUBLIC;
+            GRANT EXECUTE ON FUNCTION core.touch_collector(uuid, varchar) TO ia_ingest;
+        </sql>
+        <rollback>
+            <sql>DROP FUNCTION core.touch_collector(uuid, varchar);</sql>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

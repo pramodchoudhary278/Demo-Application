@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <!--
+        Functions are owned by ia_security. PostgreSQL requires the new owner to have CREATE on the
+        function's schema at ALTER ... OWNER time, so each changeset grants it for the change and
+        revokes it again; ia_security never keeps CREATE on core or access.
+    -->
+
+    <changeSet id="0005-1" author="pramodchoudhary278" runOnChange="true">
+        <comment>access.current_user_id(): the user the backend set for this transaction (app.user_id); NULL when none</comment>
+        <sql splitStatements="false">
+            CREATE OR REPLACE FUNCTION access.current_user_id() RETURNS uuid
+              LANGUAGE sql STABLE
+              AS $$ SELECT nullif(current_setting('app.user_id', true), '')::uuid $$
+        </sql>
+        <sql>
+            GRANT CREATE ON SCHEMA access TO ia_security;
+            ALTER FUNCTION access.current_user_id() OWNER TO ia_security;
+            REVOKE CREATE ON SCHEMA access FROM ia_security;
+            REVOKE ALL ON FUNCTION access.current_user_id() FROM PUBLIC;
+            GRANT EXECUTE ON FUNCTION access.current_user_id() TO ia_auth, ia_api;
+        </sql>
+        <rollback>
+            <sql>DROP FUNCTION access.current_user_id();</sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="0005-2" author="pramodchoudhary278" runOnChange="true">
+        <comment>access.current_user_type(): the type of the current user; NULL unless that user is active. SECURITY DEFINER as ia_security, with a fixed search_path</comment>
+        <sql splitStatements="false">
+            CREATE OR REPLACE FUNCTION access.current_user_type() RETURNS core.user_type
+              LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+              AS $$ SELECT u.user_type FROM access.hub_user u
+                    WHERE u.user_id = access.current_user_id() AND u.status = 'active' $$
+        </sql>
+        <sql>
+            GRANT CREATE ON SCHEMA access TO ia_security;
+            ALTER FUNCTION access.current_user_type() OWNER TO ia_security;
+            REVOKE CREATE ON SCHEMA access FROM ia_security;
+            REVOKE ALL ON FUNCTION access.current_user_type() FROM PUBLIC;
+            GRANT EXECUTE ON FUNCTION access.current_user_type() TO ia_auth, ia_api;
+        </sql>
+        <rollback>
+            <sql>DROP FUNCTION access.current_user_type();</sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="0005-3" author="pramodchoudhary278" runOnChange="true">
+        <comment>core.collector_for_token(bytea): the collector, server and client for an active collector's current token, or its previous token until previous_token_valid_until. Shows the caller no other collector. SECURITY DEFINER as ia_security; only ia_ingest may execute it</comment>
+        <sql splitStatements="false">
+            CREATE OR REPLACE FUNCTION core.collector_for_token(p_token_hash bytea)
+              RETURNS TABLE (collector_id uuid, server_id uuid, tenant_id uuid,
+                             server_status core.tenant_status, tenant_status core.tenant_status)
+              LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+              AS $$
+                SELECT c.collector_id, c.server_id, c.tenant_id, s.status, t.status
+                FROM core.collector c
+                JOIN core.server s ON s.tenant_id = c.tenant_id AND s.server_id = c.server_id
+                JOIN core.tenant t ON t.tenant_id = c.tenant_id
+                WHERE c.status = 'active'
+                  AND (c.token_hash = p_token_hash
+                       OR (c.previous_token_hash = p_token_hash AND c.previous_token_valid_until &gt; now()))
+              $$
+        </sql>
+        <sql>
+            GRANT CREATE ON SCHEMA core TO ia_security;
+            ALTER FUNCTION core.collector_for_token(bytea) OWNER TO ia_security;
+            REVOKE CREATE ON SCHEMA core FROM ia_security;
+            REVOKE ALL ON FUNCTION core.collector_for_token(bytea) FROM PUBLIC;
+            GRANT EXECUTE ON FUNCTION core.collector_for_token(bytea) TO ia_ingest;
+        </sql>
+        <rollback>
+            <sql>DROP FUNCTION core.collector_for_token(bytea);</sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="0005-4" author="pramodchoudhary278">
+        <comment>ia_api reads only its own access.hub_user row until the access-check functions ticket adds the other ia_api policies. Lives here because it needs access.current_user_id() from 0005-1</comment>
+        <sql>
+            CREATE POLICY rls_hub_user_api_self_select ON access.hub_user FOR SELECT TO ia_api
+              USING (user_id = access.current_user_id());
+        </sql>
+        <rollback>
+            <sql>DROP POLICY rls_hub_user_api_self_select ON access.hub_user;</sql>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

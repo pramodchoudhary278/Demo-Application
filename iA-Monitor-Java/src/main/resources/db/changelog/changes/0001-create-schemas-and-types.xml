@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="0001-1" author="pramodchoudhary278">
+        <comment>Schemas core and access, the four enum types, and schema usage for the application accounts</comment>
+        <sql>
+            CREATE SCHEMA core;
+            CREATE SCHEMA access;
+
+            CREATE TYPE core.os_family        AS ENUM ('ibmi', 'linux', 'windows');
+            CREATE TYPE core.tenant_status    AS ENUM ('active', 'suspended', 'offboarding', 'closed');
+            CREATE TYPE core.collector_status AS ENUM ('pending', 'active', 'revoked');
+            CREATE TYPE core.user_type        AS ENUM ('platform_admin', 'pio_engineer', 'client_admin', 'client_user');
+
+            GRANT USAGE ON SCHEMA core, access TO ia_auth, ia_api, ia_ingest, ia_security;
+        </sql>
+        <rollback>
+            <sql>
+                REVOKE USAGE ON SCHEMA core, access FROM ia_auth, ia_api, ia_ingest, ia_security;
+                DROP TYPE core.user_type;
+                DROP TYPE core.collector_status;
+                DROP TYPE core.tenant_status;
+                DROP TYPE core.os_family;
+                DROP SCHEMA access;
+                DROP SCHEMA core;
+            </sql>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

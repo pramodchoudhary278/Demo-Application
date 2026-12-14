@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="0006-1" author="pramodchoudhary278" runOnChange="true">
+        <comment>access.hub_user_guard(): keeps user_type and tenant_id fixed and removed final; stamps status changes; on disable, remove or password change sets tokens_valid_after and ends every active refresh token. SECURITY DEFINER as ia_security, because ia_api (which disables users) has no access to access.refresh_token</comment>
+        <sql splitStatements="false">
+            CREATE OR REPLACE FUNCTION access.hub_user_guard() RETURNS trigger
+              LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+              AS $$
+            DECLARE
+              v_end_reason varchar(20);
+            BEGIN
+              IF NEW.user_type IS DISTINCT FROM OLD.user_type THEN
+                RAISE EXCEPTION 'access.hub_user.user_type cannot change' USING ERRCODE = 'check_violation';
+              END IF;
+              IF NEW.tenant_id IS DISTINCT FROM OLD.tenant_id THEN
+                RAISE EXCEPTION 'access.hub_user.tenant_id cannot change' USING ERRCODE = 'check_violation';
+              END IF;
+              IF OLD.status = 'removed' AND NEW.status IS DISTINCT FROM 'removed' THEN
+                RAISE EXCEPTION 'access.hub_user status removed is final' USING ERRCODE = 'check_violation';
+              END IF;
+
+              IF NEW.status IS DISTINCT FROM OLD.status THEN
+                NEW.status_changed_at := now();
+                NEW.status_changed_by := access.current_user_id();
+                IF NEW.status = 'removed' THEN
+                  NEW.removed_at := now();
+                END IF;
+              END IF;
+
+              IF NEW.status IS DISTINCT FROM OLD.status AND NEW.status IN ('disabled', 'removed') THEN
+                v_end_reason := 'user_disabled';
+              ELSIF NEW.password_hash IS DISTINCT FROM OLD.password_hash THEN
+                v_end_reason := 'password_changed';
+              END IF;
+
+              IF v_end_reason IS NOT NULL THEN
+                NEW.tokens_valid_after := now();
+                UPDATE access.refresh_token
+                   SET ended_at = now(), end_reason = v_end_reason
+                 WHERE user_id = NEW.user_id AND ended_at IS NULL;
+              END IF;
+
+              RETURN NEW;
+            END
+            $$
+        </sql>
+        <sql>
+            GRANT CREATE ON SCHEMA access TO ia_security;
+            ALTER FUNCTION access.hub_user_guard() OWNER TO ia_security;
+            REVOKE CREATE ON SCHEMA access FROM ia_security;
+            REVOKE ALL ON FUNCTION access.hub_user_guard() FROM PUBLIC;
+        </sql>
+        <rollback>
+            <sql>DROP FUNCTION access.hub_user_guard();</sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="0006-2" author="pramodchoudhary278">
+        <comment>Fires the guard before every update of access.hub_user</comment>
+        <sql>
+            CREATE TRIGGER trg_hub_user_guard
+              BEFORE UPDATE ON access.hub_user
+              FOR EACH ROW EXECUTE FUNCTION access.hub_user_guard();
+        </sql>
+        <rollback>
+            <sql>DROP TRIGGER trg_hub_user_guard ON access.hub_user;</sql>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>
