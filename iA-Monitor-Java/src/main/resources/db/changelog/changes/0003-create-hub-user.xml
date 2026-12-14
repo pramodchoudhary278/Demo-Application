@@ -7,45 +7,68 @@
 
     <changeSet id="0003-1" author="pramodchoudhary278">
         <comment>access.hub_user: everyone who can sign in. Never deleted (removed is final). ia_api gets no access to password_hash and the lockout/revocation columns. RLS forced; ia_auth sees all rows (sign-in runs before the user is known), ia_security reads; the ia_api self-read policy needs access.current_user_id() and is added in 0005</comment>
+        <createTable schemaName="access" tableName="hub_user">
+            <column name="user_id" type="uuid" defaultValueComputed="uuidv7()">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_hub_user"/>
+            </column>
+            <column name="user_type" type="core.user_type"><constraints nullable="false"/></column>
+            <column name="tenant_id" type="uuid"/>
+            <column name="email" type="varchar(320)"><constraints nullable="false"/></column>
+            <column name="display_name" type="varchar(200)"><constraints nullable="false"/></column>
+            <column name="password_hash" type="varchar(255)"/>
+            <column name="password_changed_at" type="timestamptz"/>
+            <column name="failed_login_count" type="smallint" defaultValueNumeric="0"><constraints nullable="false"/></column>
+            <column name="locked_until" type="timestamptz"/>
+            <column name="tokens_valid_after" type="timestamptz"/>
+            <column name="status" type="varchar(10)" defaultValue="invited"><constraints nullable="false"/></column>
+            <column name="status_changed_at" type="timestamptz"/>
+            <column name="status_changed_by" type="uuid"/>
+            <column name="removed_at" type="timestamptz"/>
+            <column name="last_login_at" type="timestamptz"/>
+            <column name="created_at" type="timestamptz" defaultValueComputed="now()"><constraints nullable="false"/></column>
+        </createTable>
+
+        <!-- Target for the (user_id, user_type) foreign keys from access.invite -->
+        <addUniqueConstraint constraintName="uk_hub_user_id_type"
+            schemaName="access" tableName="hub_user" columnNames="user_id, user_type"/>
+        <addForeignKeyConstraint constraintName="fk_hub_user_tenant"
+            baseTableSchemaName="access" baseTableName="hub_user" baseColumnNames="tenant_id"
+            referencedTableSchemaName="core" referencedTableName="tenant" referencedColumnNames="tenant_id"/>
+        <addForeignKeyConstraint constraintName="fk_hub_user_status_changed_by"
+            baseTableSchemaName="access" baseTableName="hub_user" baseColumnNames="status_changed_by"
+            referencedTableSchemaName="access" referencedTableName="hub_user" referencedColumnNames="user_id"/>
+        <createIndex indexName="idx_hub_user_tenant_id" schemaName="access" tableName="hub_user">
+            <column name="tenant_id"/>
+        </createIndex>
+
+        <addForeignKeyConstraint constraintName="fk_tenant_settings_right_changed_by"
+            baseTableSchemaName="core" baseTableName="tenant" baseColumnNames="client_admin_settings_right_changed_by"
+            referencedTableSchemaName="access" referencedTableName="hub_user" referencedColumnNames="user_id"/>
+        <addForeignKeyConstraint constraintName="fk_server_registered_by"
+            baseTableSchemaName="core" baseTableName="server" baseColumnNames="registered_by"
+            referencedTableSchemaName="access" referencedTableName="hub_user" referencedColumnNames="user_id"/>
+
+        <!-- Liquibase has no open-source tag for named CHECK constraints or partial/expression indexes -->
         <sql>
-            CREATE TABLE access.hub_user (
-              user_id             uuid           NOT NULL DEFAULT uuidv7(),
-              user_type           core.user_type NOT NULL,
-              tenant_id           uuid,
-              email               varchar(320)   NOT NULL,
-              display_name        varchar(200)   NOT NULL,
-              password_hash       varchar(255),
-              password_changed_at timestamptz,
-              failed_login_count  smallint       NOT NULL DEFAULT 0,
-              locked_until        timestamptz,
-              tokens_valid_after  timestamptz,
-              status              varchar(10)    NOT NULL DEFAULT 'invited',
-              status_changed_at   timestamptz,
-              status_changed_by   uuid,
-              removed_at          timestamptz,
-              last_login_at       timestamptz,
-              created_at          timestamptz    NOT NULL DEFAULT now(),
-              CONSTRAINT pk_hub_user PRIMARY KEY (user_id),
-              CONSTRAINT uk_hub_user_id_type UNIQUE (user_id, user_type),
-              CONSTRAINT fk_hub_user_tenant FOREIGN KEY (tenant_id) REFERENCES core.tenant (tenant_id),
-              CONSTRAINT fk_hub_user_status_changed_by FOREIGN KEY (status_changed_by) REFERENCES access.hub_user (user_id),
-              CONSTRAINT ck_hub_user_status CHECK (status IN ('invited', 'active', 'disabled', 'removed')),
-              CONSTRAINT ck_hub_user_tenant CHECK ((user_type IN ('client_admin', 'client_user')) = (tenant_id IS NOT NULL)),
-              CONSTRAINT ck_hub_user_active_password CHECK (status &lt;&gt; 'active' OR password_hash IS NOT NULL),
-              CONSTRAINT ck_hub_user_removed_at CHECK ((status = 'removed') = (removed_at IS NOT NULL)),
-              CONSTRAINT ck_hub_user_failed_login_count CHECK (failed_login_count &gt;= 0)
-            );
+            ALTER TABLE access.hub_user ADD CONSTRAINT ck_hub_user_status
+              CHECK (status IN ('invited', 'active', 'disabled', 'removed'));
+            ALTER TABLE access.hub_user ADD CONSTRAINT ck_hub_user_tenant
+              CHECK ((user_type IN ('client_admin', 'client_user')) = (tenant_id IS NOT NULL));
+            ALTER TABLE access.hub_user ADD CONSTRAINT ck_hub_user_active_password
+              CHECK (status &lt;&gt; 'active' OR password_hash IS NOT NULL);
+            ALTER TABLE access.hub_user ADD CONSTRAINT ck_hub_user_removed_at
+              CHECK ((status = 'removed') = (removed_at IS NOT NULL));
+            ALTER TABLE access.hub_user ADD CONSTRAINT ck_hub_user_failed_login_count
+              CHECK (failed_login_count &gt;= 0);
+
             CREATE UNIQUE INDEX uk_hub_user_email ON access.hub_user (lower(email)) WHERE status &lt;&gt; 'removed';
             -- At most one invited or active client admin per client
             CREATE UNIQUE INDEX uk_hub_user_client_admin ON access.hub_user (tenant_id)
               WHERE user_type = 'client_admin' AND status IN ('invited', 'active');
-            CREATE INDEX idx_hub_user_tenant_id ON access.hub_user (tenant_id);
+        </sql>
 
-            ALTER TABLE core.tenant ADD CONSTRAINT fk_tenant_settings_right_changed_by
-              FOREIGN KEY (client_admin_settings_right_changed_by) REFERENCES access.hub_user (user_id);
-            ALTER TABLE core.server ADD CONSTRAINT fk_server_registered_by
-              FOREIGN KEY (registered_by) REFERENCES access.hub_user (user_id);
-
+        <!-- No Liquibase tag for grants or row-level security -->
+        <sql>
             GRANT SELECT, UPDATE ON access.hub_user TO ia_auth;
             GRANT SELECT ON access.hub_user TO ia_security;
             GRANT SELECT (user_id, user_type, tenant_id, email, display_name, password_changed_at, status,
@@ -61,12 +84,11 @@
             CREATE POLICY rls_hub_user_auth_all ON access.hub_user FOR ALL TO ia_auth USING (true) WITH CHECK (true);
             CREATE POLICY rls_hub_user_security_select ON access.hub_user FOR SELECT TO ia_security USING (true);
         </sql>
+
         <rollback>
-            <sql>
-                ALTER TABLE core.server DROP CONSTRAINT fk_server_registered_by;
-                ALTER TABLE core.tenant DROP CONSTRAINT fk_tenant_settings_right_changed_by;
-                DROP TABLE access.hub_user;
-            </sql>
+            <dropForeignKeyConstraint baseTableSchemaName="core" baseTableName="server" constraintName="fk_server_registered_by"/>
+            <dropForeignKeyConstraint baseTableSchemaName="core" baseTableName="tenant" constraintName="fk_tenant_settings_right_changed_by"/>
+            <dropTable schemaName="access" tableName="hub_user"/>
         </rollback>
     </changeSet>
 </databaseChangeLog>

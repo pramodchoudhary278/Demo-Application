@@ -35,7 +35,7 @@
 
     <changeSet id="0007-2" author="pramodchoudhary278" runOnChange="true">
         <comment>core.touch_collector(uuid, varchar): records that the active collector of the data receiver's current server was seen, with its version. Returns the number of rows updated (0 or 1). SECURITY DEFINER as ia_security; only ia_ingest may execute it</comment>
-        <sql splitStatements="false">
+        <createProcedure dbms="postgresql">
             CREATE OR REPLACE FUNCTION core.touch_collector(p_collector_id uuid, p_collector_version varchar(30))
               RETURNS integer
               LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
@@ -53,7 +53,7 @@
               RETURN v_updated;
             END
             $$
-        </sql>
+        </createProcedure>
         <sql>
             GRANT CREATE ON SCHEMA core TO ia_security;
             ALTER FUNCTION core.touch_collector(uuid, varchar) OWNER TO ia_security;

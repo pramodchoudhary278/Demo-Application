@@ -7,6 +7,7 @@
 
     <changeSet id="0001-1" author="pramodchoudhary278">
         <comment>Schemas core and access, the four enum types, and schema usage for the application accounts</comment>
+        <!-- Liquibase has no open-source tag for schemas, enum types or grants -->
         <sql>
             CREATE SCHEMA core;
             CREATE SCHEMA access;

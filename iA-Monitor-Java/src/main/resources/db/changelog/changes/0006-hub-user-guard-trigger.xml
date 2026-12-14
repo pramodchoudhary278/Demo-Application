@@ -7,7 +7,7 @@
 
     <changeSet id="0006-1" author="pramodchoudhary278" runOnChange="true">
         <comment>access.hub_user_guard(): keeps user_type and tenant_id fixed and removed final; stamps status changes; on disable, remove or password change sets tokens_valid_after and ends every active refresh token. SECURITY DEFINER as ia_security, because ia_api (which disables users) has no access to access.refresh_token</comment>
-        <sql splitStatements="false">
+        <createProcedure dbms="postgresql">
             CREATE OR REPLACE FUNCTION access.hub_user_guard() RETURNS trigger
               LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
               AS $$
@@ -48,7 +48,7 @@
               RETURN NEW;
             END
             $$
-        </sql>
+        </createProcedure>
         <sql>
             GRANT CREATE ON SCHEMA access TO ia_security;
             ALTER FUNCTION access.hub_user_guard() OWNER TO ia_security;
@@ -62,6 +62,7 @@
 
     <changeSet id="0006-2" author="pramodchoudhary278">
         <comment>Fires the guard before every update of access.hub_user</comment>
+        <!-- createTrigger is a Liquibase Pro change type -->
         <sql>
             CREATE TRIGGER trg_hub_user_guard
               BEFORE UPDATE ON access.hub_user
